@@ -49,6 +49,17 @@ volatile float   angle1 = 0.0f;
 volatile float   angle2 = 0.0f;
 volatile float   angle3 = 0.0f;
 
+/* HX711 称重值, 单位 g; INT32_MIN 表示还没有有效采样 */
+volatile int32_t weight = INT32_MIN;
+
+/* 一次称重时段的平均重量, 单位 g; 平常为 0 */
+volatile int32_t weight_equal = 0;
+
+/* 最近一次向设备发送串口数据的时间戳, 0 表示上电后还没发过 */
+volatile uint32_t zdt2_last_tx_tick = 0;
+volatile uint32_t zdt3_last_tx_tick = 0;
+volatile uint32_t label_last_tx_tick = 0;
+
 /* ==================== 硬件配置表 ==================== */
 
 MotorCfg motor_cfg[MOTOR_NUM] =

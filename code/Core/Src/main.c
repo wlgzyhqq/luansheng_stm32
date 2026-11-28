@@ -26,6 +26,7 @@
 /* USER CODE BEGIN Includes */
 #include "value.h"
 #include "task.h"
+#include "pi_uart.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -57,10 +58,15 @@ void SystemClock_Config(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-/* Watch: net grams, INT32_MIN until the first sample. */
-volatile int32_t hx711_weight_g = INT32_MIN;
+/*
+ * HX711 称重: 数据线 DOUT = PC1, 时钟线 SCK = PA11。
+ * 结果写入全局变量 weight(单位 g, 定义在 value.c)。
+ */
 static int32_t hx711_tare;
 static uint8_t hx711_has_tare;
+
+/* 每克对应的 ADC 计数, 换秤/换传感器后需要重新标定 */
+#define HX711_COUNTS_PER_GRAM   429.5f
 
 static void HX711_Init(void)
 {
@@ -109,8 +115,10 @@ static void HX711_Update(void)
     hx711_has_tare = 1;
   }
 
-  /* Counts per gram from the earlier project; recalibrate for this scale. */
-  hx711_weight_g = (int32_t)((sample - hx711_tare) / 429.5f);
+  weight = (int32_t)((sample - hx711_tare) / HX711_COUNTS_PER_GRAM);
+
+  /* 供 task.c 统计称重时段平均值 weight_equal */
+  WeightEqual_OnSample(weight);
 }
 
 /* USER CODE END 0 */
@@ -161,6 +169,7 @@ int main(void)
   /* USER CODE BEGIN 2 */
   HX711_Init();
 	INIT_ALL();
+  PiUart_Init();
   tick = HAL_GetTick();
   /* USER CODE END 2 */
 
@@ -176,6 +185,7 @@ int main(void)
     Task_Process();
 
     HX711_Update();
+    PiUart_Process();
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */

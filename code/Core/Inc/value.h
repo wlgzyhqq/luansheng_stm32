@@ -48,6 +48,14 @@
 /* 屏幕预设重量(原版写死的数据) */
 #define WEIGHT_PRESET_NUM   3
 
+/* 称重时段平均重量(weight_equal)检测, 阈值均按现场实际情况调整 */
+#define WEIGHT_EQUAL_START_RISE_G    20     /* 相邻采样升高 >= 此值(g), 判定放料到秤上, 开始记录 */
+#define WEIGHT_EQUAL_STOP_DROP_G     20     /* 重量比记录平均值低 >= 此值(g) 且低于平均值一半, 判定料已落走 */
+#define WEIGHT_EQUAL_MAX_RECORD_MS   30000U /* 单次记录最长时间, 超时强制结束 */
+#define WEIGHT_EQUAL_HOLD_MS         5000U  /* 结果保持时间, 便于树莓派周期上报取到, 之后 weight_equal 归 0 */
+#define WEIGHT_EQUAL_LOCKOUT_MS      3000U  /* 一次记录结束后, 此时间内不开始新记录(避开开门震动) */
+#define WEIGHT_EQUAL_MIN_SAMPLES     2U     /* 至少累计的采样数, 太少则本次结果作废 */
+
 /* 时序 (ms) */
 #define TIME_START_DELAY    8000        /* 一键启动后等待 */
 #define TIME_STEP2_FIRST    750         /* 2 号步进第一圈 */
@@ -149,6 +157,17 @@ extern volatile int32_t encoder3;   /* 3 号编码器(TIM8)累计脉冲 */
 extern volatile float   angle1;     /* 累计角度(度) */
 extern volatile float   angle2;
 extern volatile float   angle3;
+
+/* HX711 称重值, 单位 g; INT32_MIN 表示还没有有效采样 */
+extern volatile int32_t weight;
+
+/* 一次称重时段的平均重量, 单位 g; 平常为 0, 见 task.c 的 WeightEqual_OnSample() */
+extern volatile int32_t weight_equal;
+
+/* 最近一次向设备发送串口数据的时间戳(HAL_GetTick), 上报时换算成"1秒内为1"的标志 */
+extern volatile uint32_t zdt2_last_tx_tick;    /* 2 号闭环步进(UART2, 地址 2) */
+extern volatile uint32_t zdt3_last_tx_tick;    /* 3 号闭环步进(UART2, 地址 3) */
+extern volatile uint32_t label_last_tx_tick;   /* 贴标签机器(UART3) */
 
 /* 硬件配置表 */
 extern MotorCfg motor_cfg[MOTOR_NUM];

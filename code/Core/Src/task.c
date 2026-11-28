@@ -20,6 +20,7 @@ static void Process_Step2(void);
 static void Process_Step3(void);
 static void Process_Step2Auto(void);
 static void Process_Ext(void);
+static void WeightEqual_OnDoorOpen(void);
 
 /* 放料后等待料到达称重工位 */
 static uint8_t  step3_pending = 0;
@@ -243,6 +244,120 @@ void TIM5_IRQHandler(void)
   HAL_TIM_IRQHandler(STEPPER1_STEP_TIM);
 }
 
+/* ==================== 称重平均(weight_equal) ==================== */
+
+/* 记录规则:
+ *  - 重量突然升高(料放到称重工位)      -> 开始累计;
+ *  - 开门电机(3 号闭环步进)启动         -> 结束累计;
+ *  - 或重量陡然减小(料落走)            -> 结束累计;
+ * 结束时把这段采样的平均值写入 weight_equal, 保持 WEIGHT_EQUAL_HOLD_MS
+ * 供树莓派周期上报读取, 之后归 0。
+ * 本模块只在主循环上下文调用, 不涉及中断共享。 */
+
+static uint8_t  weight_eq_recording    = 0;
+static uint8_t  weight_eq_has_last     = 0;
+static uint8_t  weight_eq_has_finished = 0;
+static int32_t  weight_eq_last_sample  = 0;
+static int64_t  weight_eq_sum          = 0;
+static uint32_t weight_eq_count        = 0;
+static uint32_t weight_eq_start_tick   = 0;
+static uint32_t weight_eq_finish_tick  = 0;
+
+/* 结束本次记录并算出平均重量 */
+static void WeightEqual_Finish(void)
+{
+  if (weight_eq_count >= WEIGHT_EQUAL_MIN_SAMPLES)
+  {
+    int64_t avg = (weight_eq_sum + (int64_t)weight_eq_count / 2) / (int64_t)weight_eq_count;
+    weight_equal = (int32_t)avg;
+  }
+  else
+  {
+    weight_equal = 0;
+  }
+
+  weight_eq_recording    = 0;
+  weight_eq_has_finished = 1;
+  weight_eq_finish_tick  = HAL_GetTick();
+  weight_eq_sum          = 0;
+  weight_eq_count        = 0;
+}
+
+/* 开门电机(3 号闭环步进)启动: 正在记录则立即结束 */
+static void WeightEqual_OnDoorOpen(void)
+{
+  if (weight_eq_recording) WeightEqual_Finish();
+}
+
+/* HX711 每得到一个新采样调用一次, sample_g 单位 g */
+void WeightEqual_OnSample(int32_t sample_g)
+{
+  uint32_t now;
+  int32_t  avg;
+
+  if (sample_g == INT32_MIN) return;   /* 还没有有效采样 */
+
+  now = HAL_GetTick();
+
+  if (!weight_eq_has_last)
+  {
+    weight_eq_last_sample = sample_g;
+    weight_eq_has_last    = 1;
+    return;
+  }
+
+  if (weight_eq_recording)
+  {
+    avg = (weight_eq_count > 0)
+        ? (int32_t)(weight_eq_sum / (int64_t)weight_eq_count)
+        : sample_g;
+
+    /* 重量陡然减小(料被放走): 结束记录; 落走后的这一拍不计入平均 */
+    if (weight_eq_count > 0 &&
+        avg - sample_g >= WEIGHT_EQUAL_STOP_DROP_G &&
+        (int64_t)sample_g * 2 <= avg)
+    {
+      WeightEqual_Finish();
+    }
+    else
+    {
+      weight_eq_sum += sample_g;
+      weight_eq_count++;
+
+      /* 一直等不到开门/落料时, 防止无限记录 */
+      if (now - weight_eq_start_tick >= WEIGHT_EQUAL_MAX_RECORD_MS)
+      {
+        WeightEqual_Finish();
+      }
+    }
+  }
+  else
+  {
+    /* 结果保持一段时间后清零, 保证平常 weight_equal = 0 */
+    if (weight_eq_has_finished && weight_equal != 0 &&
+        now - weight_eq_finish_tick >= WEIGHT_EQUAL_HOLD_MS)
+    {
+      weight_equal = 0;
+    }
+
+    /* 重量突然升高: 料放到秤上, 开始记录。
+     * 刚结束的一段时间内不重新开始, 避开开门/落料造成的机械抖动。 */
+    if ((!weight_eq_has_finished ||
+         now - weight_eq_finish_tick >= WEIGHT_EQUAL_LOCKOUT_MS) &&
+        sample_g - weight_eq_last_sample >= WEIGHT_EQUAL_START_RISE_G)
+    {
+      weight_eq_recording    = 1;
+      weight_eq_start_tick   = now;
+      weight_eq_sum          = sample_g;
+      weight_eq_count        = 1;
+      weight_eq_has_finished = 0;
+      weight_equal           = 0;
+    }
+  }
+
+  weight_eq_last_sample = sample_g;
+}
+
 /* ==================== 初始化 ==================== */
 
 void INIT_ALL(void)
@@ -303,6 +418,8 @@ static void Print_250g_Label(void)
     0x1A, 0x5D, 0x00, 0x1A, 0x4F, 0x00
   };
 
+  /* 记录发给贴标机的时刻, 供树莓派上报"1秒内有发送"标志 */
+  label_last_tx_tick = HAL_GetTick();
   HAL_UART_Transmit(&huart3, label, sizeof(label), 100);
 }
 
@@ -475,6 +592,8 @@ void Task_Uart1(void)
         }
         else
         {
+          /* 3 号闭环步进即开门电机: 启动即结束本次称重记录 */
+          WeightEqual_OnDoorOpen();
           Emm_V5_Pos_Control(ZDT_ADDR3, 0, stepper_speeds[Stepper3], 0, ZDT_PULSE_PER_REV, 2, false);
           /* Module test: the door Run button sends #STEPPER_CTRL:3,1. */
           if (id == 3) Print_250g_Label();
@@ -507,6 +626,8 @@ void Task_Uart1(void)
         else
         {
           uint32_t pulse = (uint32_t)((float)angle * ZDT_PULSE_PER_REV / 360.0f);
+
+          if (id == 3) WeightEqual_OnDoorOpen();   /* 开门电机启动 */
           Emm_V5_Pos_Control(id, 0, stepper_speeds[id - 1], 10, pulse, 2, false);
         }
       }
@@ -578,6 +699,7 @@ static void Step3_Start(void)
 
   if (step3_state != STEP3_IDLE && step3_state != STEP3_DONE) return;
 
+  WeightEqual_OnDoorOpen();   /* 称重工位开门, 结束本次称重记录 */
   Emm_V5_Pos_Control(ZDT_ADDR3, 0, stepper_speeds[Stepper3], 0, 1600, 2, false);
   step3_tick  = HAL_GetTick();
   step3_state = STEP3_RUNNING_FIRST;
@@ -671,6 +793,7 @@ static void Process_Step3(void)
     case STEP3_WAIT_BETWEEN:
       if (HAL_GetTick() - step3_tick >= TIME_STEP3_WAIT)
       {
+        WeightEqual_OnDoorOpen();   /* 开门电机再次动作, 保险起见再结束一次 */
         Emm_V5_Pos_Control(ZDT_ADDR3, 0, stepper_speeds[Stepper3], 10, 1600, 2, false);
         step3_tick  = HAL_GetTick();
         step3_state = STEP3_RUNNING_SECOND;

@@ -1,10 +1,15 @@
 /* 张大头 Emm_V5 闭环步进驱动命令实现，经串口 2 普通发送 */
 
 #include "zdt.h"
+#include "value.h"
 
 /* 发送一条命令并等待发送完成 */
 static void zdt_send(uint8_t *cmd, uint16_t len)
 {
+  /* 记录发往 2/3 号闭环步进的最近发送时刻, 供树莓派上报"1秒内有发送"标志 */
+  if (cmd[0] == ZDT_ADDR2)      zdt2_last_tx_tick = HAL_GetTick();
+  else if (cmd[0] == ZDT_ADDR3) zdt3_last_tx_tick = HAL_GetTick();
+
   HAL_UART_Transmit(&ZDT_UART, cmd, len, 100);
   while(HAL_UART_GetState(&ZDT_UART) != HAL_UART_STATE_READY);
 }
