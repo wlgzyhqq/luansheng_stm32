@@ -68,6 +68,56 @@ static uint8_t hx711_has_tare;
 /* 每克对应的 ADC 计数, 换秤/换传感器后需要重新标定 */
 #define HX711_COUNTS_PER_GRAM   429.5f
 
+/* 重量处理参数: 上海青称重只有"有菜/没菜"两种状态,
+ * 目标是滤掉高频抖动, 但保住"放上/拿走"那个台阶, 所以用 中值 + 滑动平均:
+ *   中值  -> 剔除孤立的尖峰(单点跳变), 台阶不会被抹平
+ *   平均  -> 再压一次高频噪声, 窗口短所以响应不慢
+ * HX711 是 10Hz 出数, 5 点中值 + 4 点平均, 从放上菜到读数稳定约 0.7s。 */
+#define HX711_DEAD_ZONE_G       5.0f    /* 死区: 绝对值小于该值(g)当作 0, 滤掉空秤抖动 */
+#define HX711_MEDIAN_N          5       /* 中值窗口(用奇数), 越大越抗尖峰但台阶延迟越大 */
+#define HX711_AVG_N             4       /* 滑动平均窗口, 越大越平滑但越迟钝 */
+
+static float   hx711_med[HX711_MEDIAN_N];
+static float   hx711_avg[HX711_AVG_N];
+static uint8_t hx711_med_idx;
+static uint8_t hx711_avg_idx;
+
+/* 中值: 窗口很小, 直接插入排序取中间值 */
+static float HX711_Median(float v)
+{
+  float tmp[HX711_MEDIAN_N];
+  float key;
+  uint8_t i, j;
+
+  hx711_med[hx711_med_idx] = v;
+  hx711_med_idx = (uint8_t)((hx711_med_idx + 1) % HX711_MEDIAN_N);
+
+  for (i = 0; i < HX711_MEDIAN_N; i++) tmp[i] = hx711_med[i];
+
+  for (i = 1; i < HX711_MEDIAN_N; i++)
+  {
+    key = tmp[i];
+    for (j = i; j > 0 && tmp[j - 1] > key; j--) tmp[j] = tmp[j - 1];
+    tmp[j] = key;
+  }
+
+  return tmp[HX711_MEDIAN_N / 2];
+}
+
+/* 滑动平均 */
+static float HX711_Average(float v)
+{
+  float sum = 0.0f;
+  uint8_t i;
+
+  hx711_avg[hx711_avg_idx] = v;
+  hx711_avg_idx = (uint8_t)((hx711_avg_idx + 1) % HX711_AVG_N);
+
+  for (i = 0; i < HX711_AVG_N; i++) sum += hx711_avg[i];
+
+  return sum / (float)HX711_AVG_N;
+}
+
 static void HX711_Init(void)
 {
   GPIO_InitTypeDef pin = {0};
@@ -91,6 +141,7 @@ static void HX711_Update(void)
   uint32_t bits = 0;
   uint32_t irq_state;
   int32_t sample;
+  float   sample_g;
   uint8_t i;
 
   if (HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_1) != GPIO_PIN_RESET)
@@ -115,7 +166,20 @@ static void HX711_Update(void)
     hx711_has_tare = 1;
   }
 
-  weight = (int32_t)((sample - hx711_tare) / HX711_COUNTS_PER_GRAM);
+  /* 换算成克 */
+  sample_g = (float)(sample - hx711_tare) / HX711_COUNTS_PER_GRAM;
+
+  /* 1) 死区: 很小的数据(空秤抖动)当作 0 */
+  if (sample_g < HX711_DEAD_ZONE_G && sample_g > -HX711_DEAD_ZONE_G) sample_g = 0.0f;
+
+  /* 2) 负值(包括偶发的 -400 尖峰)整笔丢弃, 不参与滤波 */
+  if (sample_g < 0.0f) return;
+
+  /* 3) 中值滤波: 剔除孤立尖峰, 保住台阶 */
+  sample_g = HX711_Median(sample_g);
+
+  /* 4) 滑动平均: 压掉高频抖动, 四舍五入到克 */
+  weight = (int32_t)(HX711_Average(sample_g) + 0.5f);
 
   /* 供 task.c 统计称重时段平均值 weight_equal */
   WeightEqual_OnSample(weight);
