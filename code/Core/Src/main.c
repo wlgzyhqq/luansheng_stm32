@@ -61,61 +61,53 @@ void SystemClock_Config(void);
 /*
  * HX711 称重: 数据线 DOUT = PC1, 时钟线 SCK = PA11。
  * 结果写入全局变量 weight(单位 g, 定义在 value.c)。
- */
-static int32_t hx711_tare;
-static uint8_t hx711_has_tare;
+ *
+ * 处理思路(简单直接, 不做复杂滤波):
+ *   1) 上电后先读 20 个数求平均作为零点, 这 20 个数不输出重量;
+ *      零点每次上电只算一次, 之后不再改变;
+ *   2) 之后的读数减零点换算成克, 负数一律当 0;
+ *   3) 读数 <= 100g 时示数一律为 0;
+ *      连续 5 次都 > 100g 才算"有菜", 输出最近 5 次的加权平均;
+ *      之后再连续 5 次都 <= 100g, 示数恢复 0;
+ *   4) 结果写入 weight(单位 g), 上报逻辑不变。
+ * HX711 是 10Hz 出数(100ms 一个点): 20 点零点约 2s, 5 点确认约 0.5s。 */
+#define HX711_COUNTS_PER_GRAM   429.5f  /* 每克对应的 ADC 计数, 换秤/换传感器后要重新标定 */
+#define HX711_ZERO_N            20      /* 上电取多少个数的平均作为零点 */
+#define HX711_THRESHOLD_G       100     /* 判定门限(克): 不超过它示数一律 0 */
+#define HX711_CONFIRM_N         5       /* 连续多少次同向才切换有菜/没菜 */
+#define HX711_AVG_N             5       /* 加权平均窗口 */
 
-/* 每克对应的 ADC 计数, 换秤/换传感器后需要重新标定 */
-#define HX711_COUNTS_PER_GRAM   429.5f
+static int32_t hx711_zero;              /* 零点(ADC 原始计数) */
+static int32_t hx711_zero_sum;
+static uint8_t hx711_zero_cnt;
+static uint8_t hx711_zero_ready;
 
-/* 重量处理参数: 上海青称重只有"有菜/没菜"两种状态,
- * 目标是滤掉高频抖动, 但保住"放上/拿走"那个台阶, 所以用 中值 + 滑动平均:
- *   中值  -> 剔除孤立的尖峰(单点跳变), 台阶不会被抹平
- *   平均  -> 再压一次高频噪声, 窗口短所以响应不慢
- * HX711 是 10Hz 出数, 5 点中值 + 4 点平均, 从放上菜到读数稳定约 0.7s。 */
-#define HX711_DEAD_ZONE_G       5.0f    /* 死区: 绝对值小于该值(g)当作 0, 滤掉空秤抖动 */
-#define HX711_MEDIAN_N          5       /* 中值窗口(用奇数), 越大越抗尖峰但台阶延迟越大 */
-#define HX711_AVG_N             4       /* 滑动平均窗口, 越大越平滑但越迟钝 */
+static int32_t hx711_w[HX711_AVG_N];    /* 最近 5 次的克数 */
+static uint8_t hx711_w_idx;
 
-static float   hx711_med[HX711_MEDIAN_N];
-static float   hx711_avg[HX711_AVG_N];
-static uint8_t hx711_med_idx;
-static uint8_t hx711_avg_idx;
+static uint8_t hx711_hi_cnt;            /* 连续超过门限的次数 */
+static uint8_t hx711_lo_cnt;            /* 连续不超过门限的次数 */
+static uint8_t hx711_loaded;            /* 1 = 现在有菜 */
 
-/* 中值: 窗口很小, 直接插入排序取中间值 */
-static float HX711_Median(float v)
+/* 把这次读数放进环形缓冲, 返回最近 5 次的加权平均(越新权重越大: 1,2,3,4,5) */
+static int32_t HX711_WeightedAvg(int32_t grams)
 {
-  float tmp[HX711_MEDIAN_N];
-  float key;
-  uint8_t i, j;
+  int32_t sum  = 0;
+  int32_t wsum = 0;
+  uint8_t i;
+  uint8_t k;
 
-  hx711_med[hx711_med_idx] = v;
-  hx711_med_idx = (uint8_t)((hx711_med_idx + 1) % HX711_MEDIAN_N);
+  hx711_w[hx711_w_idx] = grams;
+  hx711_w_idx = (uint8_t)((hx711_w_idx + 1) % HX711_AVG_N);
 
-  for (i = 0; i < HX711_MEDIAN_N; i++) tmp[i] = hx711_med[i];
-
-  for (i = 1; i < HX711_MEDIAN_N; i++)
+  for (i = 0; i < HX711_AVG_N; i++)
   {
-    key = tmp[i];
-    for (j = i; j > 0 && tmp[j - 1] > key; j--) tmp[j] = tmp[j - 1];
-    tmp[j] = key;
+    k = (uint8_t)((hx711_w_idx + i) % HX711_AVG_N);   /* 从最老到最新 */
+    sum  += hx711_w[k] * (int32_t)(i + 1);
+    wsum += (int32_t)(i + 1);
   }
 
-  return tmp[HX711_MEDIAN_N / 2];
-}
-
-/* 滑动平均 */
-static float HX711_Average(float v)
-{
-  float sum = 0.0f;
-  uint8_t i;
-
-  hx711_avg[hx711_avg_idx] = v;
-  hx711_avg_idx = (uint8_t)((hx711_avg_idx + 1) % HX711_AVG_N);
-
-  for (i = 0; i < HX711_AVG_N; i++) sum += hx711_avg[i];
-
-  return sum / (float)HX711_AVG_N;
+  return sum / wsum;
 }
 
 static void HX711_Init(void)
@@ -141,7 +133,8 @@ static void HX711_Update(void)
   uint32_t bits = 0;
   uint32_t irq_state;
   int32_t sample;
-  float   sample_g;
+  int32_t grams;
+  int32_t grams_out;
   uint8_t i;
 
   if (HAL_GPIO_ReadPin(GPIOC, GPIO_PIN_1) != GPIO_PIN_RESET)
@@ -160,26 +153,42 @@ static void HX711_Update(void)
   __set_PRIMASK(irq_state);
 
   sample = (int32_t)(bits ^ 0x800000u) - 0x800000;
-  if (!hx711_has_tare)
+
+  /* 1) 上电先取 20 个数的平均作为零点, 这段不计入 weight */
+  if (!hx711_zero_ready)
   {
-    hx711_tare = sample;
-    hx711_has_tare = 1;
+    hx711_zero_sum += sample;
+    hx711_zero_cnt++;
+    if (hx711_zero_cnt >= HX711_ZERO_N)
+    {
+      hx711_zero = hx711_zero_sum / (int32_t)HX711_ZERO_N;
+      hx711_zero_ready = 1;
+    }
+    return;
   }
 
-  /* 换算成克 */
-  sample_g = (float)(sample - hx711_tare) / HX711_COUNTS_PER_GRAM;
+  /* 2) 减零点换算成克, 负数一律当 0 */
+  grams = (int32_t)((float)(sample - hx711_zero) / HX711_COUNTS_PER_GRAM + 0.5f);
+  if (grams < 0) grams = 0;
 
-  /* 1) 死区: 很小的数据(空秤抖动)当作 0 */
-  if (sample_g < HX711_DEAD_ZONE_G && sample_g > -HX711_DEAD_ZONE_G) sample_g = 0.0f;
+  /* 3) 连续 5 次超过门限才算有菜, 连续 5 次不超过门限才算拿走 */
+  if (grams > HX711_THRESHOLD_G)
+  {
+    if (hx711_hi_cnt < HX711_CONFIRM_N) hx711_hi_cnt++;
+    hx711_lo_cnt = 0;
+  }
+  else
+  {
+    if (hx711_lo_cnt < HX711_CONFIRM_N) hx711_lo_cnt++;
+    hx711_hi_cnt = 0;
+  }
 
-  /* 2) 负值(包括偶发的 -400 尖峰)整笔丢弃, 不参与滤波 */
-  if (sample_g < 0.0f) return;
+  if (!hx711_loaded && hx711_hi_cnt >= HX711_CONFIRM_N) hx711_loaded = 1;
+  if (hx711_loaded && hx711_lo_cnt >= HX711_CONFIRM_N)  hx711_loaded = 0;
 
-  /* 3) 中值滤波: 剔除孤立尖峰, 保住台阶 */
-  sample_g = HX711_Median(sample_g);
-
-  /* 4) 滑动平均: 压掉高频抖动, 四舍五入到克 */
-  weight = (int32_t)(HX711_Average(sample_g) + 0.5f);
+  /* 4) 有菜才输出最近 5 次的加权平均, 否则示数就是 0 */
+  grams_out = HX711_WeightedAvg(grams);
+  weight = hx711_loaded ? grams_out : 0;
 
   /* 供 task.c 统计称重时段平均值 weight_equal */
   WeightEqual_OnSample(weight);
