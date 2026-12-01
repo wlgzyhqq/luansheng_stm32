@@ -3,16 +3,69 @@
 #include "zdt.h"
 #include "value.h"
 
+/* 运行中标志的余量(ms): 覆盖加减速和通信延迟 */
+#define ZDT_BUSY_MARGIN_MS   100U
+
 /* 发送一条命令并等待发送完成 */
 static void zdt_send(uint8_t *cmd, uint16_t len)
 {
-  /* 记录发往 2/3 号闭环步进的最近发送时刻, 供树莓派上报"1秒内有发送"标志 */
-  if (cmd[0] == ZDT_ADDR2)      zdt2_last_tx_tick = HAL_GetTick();
-  else if (cmd[0] == ZDT_ADDR3) zdt3_last_tx_tick = HAL_GetTick();
-
   HAL_UART_Transmit(&ZDT_UART, cmd, len, 100);
   while(HAL_UART_GetState(&ZDT_UART) != HAL_UART_STATE_READY);
 }
+
+/* ---------- "电机在转"标志(只针对 2/3 号, 供树莓派上报) ----------
+ * 按 脉冲数/速度 估算转完的时刻, 这段时间内算"在转", 之后算"没转" */
+static void zdt_busy_ms(uint8_t addr, uint32_t ms)
+{
+  uint32_t until = HAL_GetTick() + ms + ZDT_BUSY_MARGIN_MS;
+
+  if (addr == ZDT_ADDR2)      { zdt2_busy_until = until; zdt2_run_forever = 0; }
+  else if (addr == ZDT_ADDR3) { zdt3_busy_until = until; zdt3_run_forever = 0; }
+}
+
+/* 位置模式: 按脉冲数和转速换算运行时长 */
+static void zdt_busy_by_pulses(uint8_t addr, uint32_t clk, uint16_t vel)
+{
+  float ms;
+
+  if (vel == 0) { zdt_busy_ms(addr, 0); return; }
+
+  /* 一圈 ZDT_PULSE_PER_REV 个脉冲, vel 是 RPM */
+  ms = (float)clk * 60000.0f / ((float)vel * (float)ZDT_PULSE_PER_REV);
+  zdt_busy_ms(addr, (uint32_t)ms);
+}
+
+/* 速度模式: 一直转, 直到收到停止命令 */
+static void zdt_busy_forever(uint8_t addr)
+{
+  if (addr == ZDT_ADDR2)      { zdt2_busy_until = HAL_GetTick(); zdt2_run_forever = 1; }
+  else if (addr == ZDT_ADDR3) { zdt3_busy_until = HAL_GetTick(); zdt3_run_forever = 1; }
+}
+
+/* 停止/脱机: 立刻算作没在转 */
+static void zdt_busy_clear(uint8_t addr)
+{
+  if (addr == ZDT_ADDR2)      { zdt2_busy_until = 0; zdt2_run_forever = 0; }
+  else if (addr == ZDT_ADDR3) { zdt3_busy_until = 0; zdt3_run_forever = 0; }
+}
+
+/* 2/3 号闭环步进是否在转(1 = 在转) */
+uint8_t Zdt_IsBusy(uint8_t addr)
+{
+  uint32_t until;
+  uint8_t  forever;
+
+  if (addr == ZDT_ADDR2)      { until = zdt2_busy_until; forever = zdt2_run_forever; }
+  else if (addr == ZDT_ADDR3) { until = zdt3_busy_until; forever = zdt3_run_forever; }
+  else                        return 0;
+
+  if (forever) return 1;
+  if (until == 0) return 0;
+
+  /* tick 会回绕, 用有符号差值比较 */
+  return ((int32_t)(HAL_GetTick() - until) < 0) ? 1 : 0;
+}
+
 
 
 /**********************************************************
@@ -138,6 +191,8 @@ void Emm_V5_En_Control(uint8_t addr, bool state, bool snF)
   
   // 发送命令
   zdt_send(cmd, 6);
+
+  if (!state) zdt_busy_clear(addr);     /* 脱机 = 不再转动 */
 }
 
 /**
@@ -165,6 +220,8 @@ void Emm_V5_Vel_Control(uint8_t addr, uint8_t dir, uint16_t vel, uint8_t acc, bo
   
   // 发送命令
   zdt_send(cmd, 8);
+
+  zdt_busy_forever(addr);               /* 速度模式: 一直转到停止命令 */
 }
 
 /**
@@ -199,6 +256,8 @@ void Emm_V5_Pos_Control(uint8_t addr, uint8_t dir, uint16_t vel, uint8_t acc, ui
   
   // 发送命令
   zdt_send(cmd, 13); 
+
+  zdt_busy_by_pulses(addr, clk, vel);   /* 按脉冲数/转速算出运行时长 */
 }
 
 /**
@@ -270,6 +329,8 @@ void Emm_V5_Stop_Now(uint8_t addr, bool snF)
   
   // 发送命令
   zdt_send(cmd, 5);
+
+  zdt_busy_clear(addr);                 /* 立即停止 = 没在转 */
 }
 
 /**

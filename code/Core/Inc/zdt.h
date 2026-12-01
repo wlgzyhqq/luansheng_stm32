@@ -97,4 +97,7 @@ void Emm_V5_Modify_Integral_Limit(uint8_t addr, bool svF, uint32_t il);
 void Emm_V5_Read_System_State_Params(uint8_t addr);
 void Emm_V5_Read_Motor_Conf_Params(uint8_t addr);
 
+/* ---------------- 运行状态(按时间估算, 只支持 2/3 号) ---------------- */
+uint8_t Zdt_IsBusy(uint8_t addr);   /* 1 = 正在转动 */
+
 #endif

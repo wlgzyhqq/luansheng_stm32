@@ -5,6 +5,7 @@
 #include "usart.h"
 #include "value.h"
 #include "pt100_uart.h"
+#include "zdt.h"
 
 static uint32_t pi_last_tick;
 static uint16_t pi_seq;
@@ -87,9 +88,9 @@ void PiUart_Process(void)
   w = weight;
   if (w != INT32_MIN) flags |= PI_FLAG_WEIGHT_VALID;
 
-  /* 向 2/3 号闭环步进、贴标机发送串口数据后 1 秒内为 1 */
-  if (Pi_TxActive(zdt2_last_tx_tick,  now, PI_TX_PULSE_MS)) flags |= PI_FLAG_Z2_TX;
-  if (Pi_TxActive(zdt3_last_tx_tick,  now, PI_TX_PULSE_MS)) flags |= PI_FLAG_Z3_TX;
+  /* 2/3 号闭环步进正在转动(按 脉冲数/速度 估算) -> bit1/bit2 = 1 */
+  if (Zdt_IsBusy(ZDT_ADDR2)) flags |= PI_FLAG_Z2_RUN;
+  if (Zdt_IsBusy(ZDT_ADDR3)) flags |= PI_FLAG_Z3_RUN;
   if (Pi_TxActive(label_last_tx_tick, now, PI_TX_PULSE_MS)) flags |= PI_FLAG_LABEL_TX;
 
   /* 输出口电平: 1=对应器件打开 */
@@ -120,7 +121,9 @@ void PiUart_Process(void)
   Pi_PutU16(&buf[i], (uint16_t)piece_count); i += 2U;
   buf[i++] = (uint8_t)step2_state;
   buf[i++] = (uint8_t)step3_state;
-  buf[i++] = (uint8_t)ext_state;
+  /* 复用 ext_state 这个字节: 树莓派改不了, 就用它上报"1 号脉冲步进是否在转"
+   * (=1 在转, 0 没转)。封膜流程状态不再上报。 */
+  buf[i++] = (uint8_t)(stepper_running ? 1U : 0U);
 
   /* i 此时为 33, 校验字节放最后; 先算 CRC 再自增, 避免同一表达式里读写 i */
   crc = Pi_Crc8(&buf[2], (uint8_t)(i - 2U));

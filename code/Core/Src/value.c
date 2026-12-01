@@ -55,9 +55,13 @@ volatile int32_t weight = INT32_MIN;
 /* 一次称重时段的平均重量, 单位 g; 平常为 0 */
 volatile int32_t weight_equal = 0;
 
-/* 最近一次向设备发送串口数据的时间戳, 0 表示上电后还没发过 */
-volatile uint32_t zdt2_last_tx_tick = 0;
-volatile uint32_t zdt3_last_tx_tick = 0;
+/* 2/3 号闭环步进的转动中标志: 转完时刻和"一直转"标志, 0 表示没在转 */
+volatile uint32_t zdt2_busy_until = 0;
+volatile uint32_t zdt3_busy_until = 0;
+volatile uint8_t  zdt2_run_forever = 0;
+volatile uint8_t  zdt3_run_forever = 0;
+
+/* 最近一次向贴标机发送串口数据的时间戳, 0 表示上电后还没发过 */
 volatile uint32_t label_last_tx_tick = 0;
 
 /* ==================== 硬件配置表 ==================== */

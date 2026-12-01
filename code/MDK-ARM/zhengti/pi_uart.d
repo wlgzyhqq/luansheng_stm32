@@ -37,3 +37,5 @@ zhengti\pi_uart.o: ../Core/Inc/value.h
 zhengti\pi_uart.o: ../Core/Inc/IO.h
 zhengti\pi_uart.o: ../Core/Inc/tim.h
 zhengti\pi_uart.o: ../Core/Inc/pt100_uart.h
+zhengti\pi_uart.o: ../Core/Inc/zdt.h
+zhengti\pi_uart.o: D:\program\keil5\ARM\ARMCC\Bin\..\include\stdbool.h

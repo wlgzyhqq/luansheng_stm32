@@ -39,3 +39,4 @@ zhengti\task.o: ../Core/Inc/tim.h
 zhengti\task.o: ../Core/Inc/usart.h
 zhengti\task.o: ../Core/Inc/zdt.h
 zhengti\task.o: D:\program\keil5\ARM\ARMCC\Bin\..\include\stdbool.h
+zhengti\task.o: ../Core/Inc/pi_uart.h

@@ -164,10 +164,15 @@ extern volatile int32_t weight;
 /* 一次称重时段的平均重量, 单位 g; 平常为 0, 见 task.c 的 WeightEqual_OnSample() */
 extern volatile int32_t weight_equal;
 
-/* 最近一次向设备发送串口数据的时间戳(HAL_GetTick), 上报时换算成"1秒内为1"的标志 */
-extern volatile uint32_t zdt2_last_tx_tick;    /* 2 号闭环步进(UART2, 地址 2) */
-extern volatile uint32_t zdt3_last_tx_tick;    /* 3 号闭环步进(UART2, 地址 3) */
-extern volatile uint32_t label_last_tx_tick;   /* 贴标签机器(UART3) */
+/* 2/3 号闭环步进的"转动中"标志:
+ * 发位置命令时按 脉冲数/速度 估算转完时刻, 在这之前算在转, 之后算没转 */
+extern volatile uint32_t zdt2_busy_until;    /* 转完时刻(HAL_GetTick), 0 = 没在转 */
+extern volatile uint32_t zdt3_busy_until;
+extern volatile uint8_t  zdt2_run_forever;   /* 速度模式: 一直转, 等停止命令 */
+extern volatile uint8_t  zdt3_run_forever;
+
+/* 最近一次向贴标机发送串口数据的时间戳(HAL_GetTick), 上报时换算成"1秒内为1"的标志 */
+extern volatile uint32_t label_last_tx_tick;
 
 /* 硬件配置表 */
 extern MotorCfg motor_cfg[MOTOR_NUM];

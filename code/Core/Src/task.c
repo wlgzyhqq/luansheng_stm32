@@ -2,9 +2,18 @@
 #include "task.h"
 #include "value.h"
 #include "zdt.h"
+#include "pi_uart.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+
+/* 等待期间照常上报(50Hz), 否则树莓派那边会断流 */
+static void Wait_Report(uint32_t ms)
+{
+  uint32_t t0 = HAL_GetTick();
+
+  while (HAL_GetTick() - t0 < ms) PiUart_Process();
+}
 
 /* ==================== 内部函数声明 ==================== */
 static void Motor_Init(void);
@@ -581,8 +590,8 @@ void Task_Uart1(void)
         if (id == 1)
         {
           Stepper_Rotate(180, stepper_speeds[Stepper1]);
-          while (!stepper_finished);
-          HAL_Delay(stepper_times[Stepper1]);
+          while (!stepper_finished) PiUart_Process();   /* 等转完, 期间照常上报 */
+          Wait_Report(stepper_times[Stepper1]);         /* 停 500ms, 期间照常上报 */
           stepper_finished = 0;
           Stepper_Rotate(180, stepper_speeds[Stepper1]);
         }
